@@ -44,12 +44,15 @@ from src.db.models.user import User
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from alembic.config import Config as AlembicConfig
+from alembic.script import ScriptDirectory
 
 from src.genai.engine import GenAIEngine
 from fastapi.middleware.cors import CORSMiddleware
 from src.db.session import engine, SessionLocal
 from src.agent.controller import AgentController
-from src.db.base import Base
 from fastapi import HTTPException, Depends
 from datetime import datetime
 from src.models.audit_log import AuditLog
@@ -110,9 +113,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# 👇 Now tables will be created
-Base.metadata.create_all(bind=engine)
 
 # Attach limiter
 app.state.limiter = limiter
@@ -312,10 +312,27 @@ async def startup_event():
     # traffic. In dev/staging we only warn so local iteration stays easy.
     validate_config(raise_on_error=is_production())
 
-    # Create database tables. NOTE: production schema is managed by Alembic
-    # (entrypoint runs `alembic upgrade head`); this create_all is a dev/test
-    # convenience and a safety net.
-    Base.metadata.create_all(bind=engine)
+    with engine.connect() as connection:
+        connection.execute(text("SELECT 1"))
+        try:
+            current_revision = connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one_or_none()
+        except SQLAlchemyError:
+            raise RuntimeError(
+                "Database migration state is unavailable. "
+                "Run `python -m alembic upgrade head` before startup."
+            ) from None
+
+    migration_config = AlembicConfig(str(BASE_DIR / "alembic.ini"))
+    expected_revision = ScriptDirectory.from_config(
+        migration_config
+    ).get_current_head()
+    if current_revision != expected_revision:
+        raise RuntimeError(
+            "Database migrations are not at the current Alembic head. "
+            "Run `python -m alembic upgrade head` before startup."
+        )
 
     logger.info("Database connected")
 

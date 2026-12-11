@@ -33,10 +33,15 @@ import src.db.models  # noqa: F401  register agent_runs / step_executions / etc.
 # the original URL verbatim — URL-encoded passwords contain '%' sequences.
 from dotenv import load_dotenv
 
-load_dotenv()
+if "DATABASE_URL" not in os.environ:
+    load_dotenv()
 _env_db_url = os.getenv("DATABASE_URL")
-if _env_db_url:
-    config.set_main_option("sqlalchemy.url", _env_db_url.replace("%", "%%"))
+if not _env_db_url or not _env_db_url.strip():
+    raise RuntimeError(
+        "DATABASE_URL must be set before running Alembic. "
+        "See .env.example and docs/DATABASE_SETUP.md."
+    )
+config.set_main_option("sqlalchemy.url", _env_db_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

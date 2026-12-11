@@ -24,11 +24,58 @@ def test_valid_config_passes(monkeypatch):
 
 def test_openai_is_optional_fallback(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     # Must NOT raise — OpenAI is fallback-supported (Ollama/offline).
     report = validate_config(raise_on_error=True)
     assert report["ok"] is True
     assert "OPENAI_API_KEY" in report["missing_fallback"]
+
+
+@pytest.mark.parametrize("origin", ["*", "https://app.example.com,*"])
+def test_production_requires_explicit_cors_origin(monkeypatch, origin):
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.setenv("JWT_SECRET_KEY", "production-test-secret")
+    monkeypatch.setenv("CORS_ALLOW_ORIGINS", origin)
+
+    with pytest.raises(ConfigError, match="CORS_ALLOW_ORIGINS"):
+        validate_config(raise_on_error=True)
+
+
+def test_production_requires_jwt_secret(monkeypatch):
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://app.example.com")
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+
+    with pytest.raises(ConfigError, match="JWT_SECRET_KEY"):
+        validate_config(raise_on_error=True)
+
+
+def test_production_config_accepts_explicit_origins_and_mock_provider(monkeypatch):
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.setenv("JWT_SECRET_KEY", "production-test-secret")
+    monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    report = validate_config(raise_on_error=True)
+    assert report["ok"] is True
+    assert report["missing_required"] == []
+
+
+def test_production_requires_openai_key_when_selected(monkeypatch):
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost/db")
+    monkeypatch.setenv("JWT_SECRET_KEY", "production-test-secret")
+    monkeypatch.setenv("CORS_ALLOW_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with pytest.raises(ConfigError, match="OPENAI_API_KEY"):
+        validate_config(raise_on_error=True)
 
 
 def test_missing_required_raises(monkeypatch):

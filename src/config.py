@@ -21,6 +21,7 @@ mode, so the application is designed to run without it.
 
 import logging
 import os
+import secrets
 
 logger = logging.getLogger("config")
 
@@ -55,7 +56,7 @@ OPTIONAL_KEYS = (
 )
 
 # Keys required only in production (have a safe dev fallback otherwise).
-PRODUCTION_REQUIRED_KEYS = ("JWT_SECRET_KEY",)
+PRODUCTION_REQUIRED_KEYS = ("JWT_SECRET_KEY", "CORS_ALLOW_ORIGINS")
 
 # Keys that hold secrets — never echo their values anywhere.
 _SECRET_KEYS = {"OPENAI_API_KEY", "DATABASE_URL", "JWT_SECRET_KEY"}
@@ -103,6 +104,13 @@ def validate_config(raise_on_error: bool = True) -> dict:
         missing_required += [
             k for k in PRODUCTION_REQUIRED_KEYS if not _present(k)
         ]
+        if _present("CORS_ALLOW_ORIGINS") and "*" in get_cors_origins():
+            missing_required.append("CORS_ALLOW_ORIGINS (explicit origin required)")
+        if (
+            os.getenv("LLM_PROVIDER", "").strip().lower() == "openai"
+            and not _present("OPENAI_API_KEY")
+        ):
+            missing_required.append("OPENAI_API_KEY (required when LLM_PROVIDER=openai)")
     missing_fallback = [k for k in FALLBACK_KEYS if not _present(k)]
 
     for key in missing_fallback:
@@ -143,9 +151,9 @@ def validate_config(raise_on_error: bool = True) -> dict:
 # JWT / authentication configuration (Milestone 6)
 # ------------------------------------------------------------------
 
-# A clearly-insecure dev fallback. It is ONLY used outside production; in
-# production a missing JWT_SECRET_KEY is a hard error (see validate_config).
-_DEV_JWT_SECRET = "dev-insecure-jwt-secret-change-me"
+# A process-local development fallback. It is ONLY used outside production;
+# in production a missing JWT_SECRET_KEY is a hard error (see validate_config).
+_DEV_JWT_SECRET = secrets.token_urlsafe(48)
 
 
 class AuthConfigError(RuntimeError):
@@ -157,8 +165,8 @@ def get_jwt_secret() -> str:
     Return the JWT signing secret.
 
     * production: ``JWT_SECRET_KEY`` MUST be set (no default) — raises otherwise.
-    * dev/staging: falls back to a well-known INSECURE dev secret so local work
-      is frictionless. Never rely on the fallback outside development.
+    * dev/staging: falls back to a process-local random key. Tokens do not
+      survive a backend restart unless JWT_SECRET_KEY is configured.
     """
     secret = os.getenv("JWT_SECRET_KEY", "").strip()
     if secret:

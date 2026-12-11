@@ -352,6 +352,16 @@ def test_openai_provider_unavailable_without_key(monkeypatch):
         provider.generate("hi")
 
 
+def test_legacy_openai_client_defers_missing_key_until_request(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    from src.genai.openai.openai_client import OpenAIClient
+
+    client = OpenAIClient()
+    assert client.client is None
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY is not configured"):
+        asyncio.run(client.generate("hello"))
+
+
 def test_generate_response_openai_selection_offline_without_key(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)

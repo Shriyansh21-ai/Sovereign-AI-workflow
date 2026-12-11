@@ -16,7 +16,7 @@ services:
     # Remove this block entirely for a hardened deployment (the app reaches it
     # over the private compose network regardless).
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -70,7 +70,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        VITE_API_URL: "http://localhost:8000"
+        VITE_API_URL: "${VITE_API_URL:-http://localhost:8000}"
     container_name: ai_frontend
     restart: unless-stopped
     depends_on:

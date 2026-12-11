@@ -5,10 +5,15 @@ import os
 class OpenAIClient:
 
     def __init__(self):
+        self.client = None
 
-        self.client = AsyncOpenAI(
-            api_key=os.getenv("OPENAI_API_KEY")
-        )
+    def _get_client(self):
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY is not configured")
+        if self.client is None:
+            self.client = AsyncOpenAI(api_key=api_key)
+        return self.client
 
     async def generate(
         self,
@@ -16,7 +21,7 @@ class OpenAIClient:
         model: str = "gpt-4o-mini"
     ):
 
-        response = await self.client.chat.completions.create(
+        response = await self._get_client().chat.completions.create(
             model=model,
             messages=[
                 {
@@ -39,7 +44,7 @@ class OpenAIClient:
     model: str = "gpt-4o-mini"
 ):
 
-        stream = await self.client.chat.completions.create(
+        stream = await self._get_client().chat.completions.create(
             model=model,
             messages=[
                 {
