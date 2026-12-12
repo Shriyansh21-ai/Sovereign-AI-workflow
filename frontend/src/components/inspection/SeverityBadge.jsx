@@ -6,18 +6,12 @@
  * color-only (accessibility). Uses the existing design-system CSS variables.
  */
 
-import { AlertTriangle, AlertOctagon, Info, Circle } from "lucide-react";
-
-const META = {
-  CRITICAL: { color: "var(--danger)", Icon: AlertOctagon, filled: true },
-  HIGH: { color: "var(--danger)", Icon: AlertTriangle, filled: false },
-  MEDIUM: { color: "var(--warn)", Icon: AlertTriangle, filled: false },
-  LOW: { color: "var(--info)", Icon: Info, filled: false },
-};
+import { Circle } from "lucide-react";
+import { SEVERITY_META } from "./severityMeta.js";
 
 export default function SeverityBadge({ severity }) {
   const key = String(severity || "").toUpperCase();
-  const m = META[key] || { color: "var(--neutral)", Icon: Circle, filled: false };
+  const m = SEVERITY_META[key] || { color: "var(--neutral)", Icon: Circle, filled: false };
 
   const style = m.filled
     ? { background: m.color, color: "#fff", borderColor: m.color }
@@ -33,9 +27,4 @@ export default function SeverityBadge({ severity }) {
       {key || "UNKNOWN"}
     </span>
   );
-}
-
-/** Severity accent color (for card borders etc.). */
-export function severityColor(severity) {
-  return (META[String(severity || "").toUpperCase()] || { color: "var(--neutral)" }).color;
 }

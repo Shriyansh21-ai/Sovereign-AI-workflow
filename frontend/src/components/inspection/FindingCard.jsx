@@ -5,7 +5,8 @@
  */
 
 import { FileText, Quote, Wrench } from "lucide-react";
-import SeverityBadge, { severityColor } from "./SeverityBadge.jsx";
+import SeverityBadge from "./SeverityBadge.jsx";
+import { severityColor } from "./severityMeta.js";
 import { formatConfidence } from "../../lib/format.js";
 
 export default function FindingCard({ finding }) {
