@@ -207,3 +207,198 @@ jobs:
           echo "=== /health ===";        curl -fsS http://localhost:8000/health;        echo
           echo "=== /health/ready ===";  curl -fsS http://localhost:8000/health/ready;  echo
           docker rm -f smoke
+
+  # ---------------------------------------------------------------
+  # 4. Full Docker Compose end-to-end validation
+  #    Builds BOTH images, brings up the whole stack with Compose,
+  #    and exercises migrations -> health -> readiness -> frontend ->
+  #    auth -> task submission -> persisted history -> container restart.
+  #
+  #    Everything here is disposable and test-only:
+  #      * throwaway PostgreSQL inside the compose network (no host DB,
+  #        never the developer's local .env database)
+  #      * test-only credentials + a test JWT secret (NOT a real secret)
+  #      * LLM_PROVIDER=mock  -> deterministic, offline LLM boundary
+  #        (no OpenAI key, no Ollama, no network calls for inference)
+  #    The CI .env written below is ephemeral to the runner.
+  # ---------------------------------------------------------------
+  compose-e2e:
+    name: Docker Compose E2E
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write disposable, test-only CI environment file
+        # These are NON-SECRET, throwaway values that live only on the runner.
+        # The app's DATABASE_URL is overridden by docker-compose to point at the
+        # compose `postgres` service, so this never touches any real database.
+        run: |
+          cat > .env <<'EOF'
+          # --- disposable PostgreSQL (compose-internal only) ---
+          POSTGRES_DB=ci_bottleneck
+          POSTGRES_USER=ci_user
+          POSTGRES_PASSWORD=ci_test_password_not_a_secret
+          POSTGRES_PORT=5432
+          # Left blank on purpose: compose overrides the app's DATABASE_URL to
+          # the internal `postgres` service (see docker-compose.yml).
+          DATABASE_URL=
+          # --- frontend build-time API URL (host-exposed backend) ---
+          VITE_API_URL=http://localhost:8000
+          # --- offline, deterministic LLM + local embeddings (no network) ---
+          LLM_PROVIDER=mock
+          EMBEDDINGS_PROVIDER=local
+          # --- non-production so wildcard CORS + staging defaults are allowed ---
+          ENV=staging
+          # --- test-only JWT secret (stable so tokens survive the restart test) ---
+          JWT_SECRET_KEY=ci-only-test-jwt-secret-not-a-production-secret-0123456789
+          # Rate limiting off: this job is not testing rate limits, and a single
+          # linear auth+run sequence must not be throttled. Not a security weaken.
+          RATE_LIMIT_ENABLED=false
+          CORS_ALLOW_ORIGINS=*
+          RUN_MIGRATIONS=1
+          DB_WAIT_TIMEOUT=60
+          LOG_LEVEL=INFO
+          EOF
+          echo "CI .env written (test-only, non-secret)."
+
+      - name: Build backend + frontend images
+        # Builds BOTH the app (backend) and frontend images defined in compose.
+        run: docker compose build
+
+      - name: Start the full stack (postgres + backend + frontend)
+        run: docker compose up -d
+
+      - name: Wait for backend health & confirm migrations ran
+        run: |
+          set -euo pipefail
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health >/dev/null 2>&1; then ok=1; break; fi
+            sleep 3
+          done
+          if [ "$ok" != "1" ]; then
+            echo "backend did not become healthy in time" >&2
+            exit 1
+          fi
+          echo "backend is live."
+          # Entrypoint applies Alembic migrations before serving — prove it ran.
+          if ! docker compose logs app 2>/dev/null | grep -q "migrations applied"; then
+            echo "expected 'migrations applied' in app logs (migrations did not run)" >&2
+            exit 1
+          fi
+          echo "migrations applied (confirmed in app logs)."
+
+      - name: Verify /health and /health/ready
+        run: |
+          set -euo pipefail
+          echo "=== /health ===";       curl -fsS http://localhost:8000/health;       echo
+          # Readiness must be 200 (DB reachable + required config present).
+          code=$(curl -s -o /tmp/ready.json -w '%{http_code}' http://localhost:8000/health/ready)
+          echo "=== /health/ready ($code) ==="; cat /tmp/ready.json; echo
+          [ "$code" = "200" ] || { echo "readiness not 200"; exit 1; }
+
+      - name: Verify frontend is reachable
+        run: |
+          set -euo pipefail
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5173/ >/dev/null 2>&1; then ok=1; break; fi
+            sleep 2
+          done
+          [ "$ok" = "1" ] || { echo "frontend not reachable on :5173"; exit 1; }
+          curl -fsS http://localhost:5173/ | grep -qi "<div id=\"root\"" \
+            && echo "frontend served the SPA shell." \
+            || { echo "frontend response did not look like the SPA"; exit 1; }
+
+      - name: Verify authentication is enforced (401 without a token)
+        run: |
+          set -euo pipefail
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8000/run \
+            -H 'Content-Type: application/json' -d '{"query":"x","session_id":"y"}')
+          [ "$code" = "401" ] || { echo "expected 401 for unauthenticated /run, got $code"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/runs)
+          [ "$code" = "401" ] || { echo "expected 401 for unauthenticated /runs, got $code"; exit 1; }
+          echo "protected endpoints correctly require authentication."
+
+      - name: Register, login, submit a task, verify persisted history
+        run: |
+          set -euo pipefail
+          API=http://localhost:8000
+          EMAIL="ci-${GITHUB_RUN_ID}-${RANDOM}@example.com"
+          PASS="CiPassw0rd!"
+
+          # Register (201) then login (OAuth2 password form) -> JWT.
+          curl -fsS -X POST "$API/auth/register" \
+            -H 'Content-Type: application/json' \
+            -d "{\"email\":\"$EMAIL\",\"password\":\"$PASS\"}" >/dev/null
+          TOKEN=$(curl -fsS -X POST "$API/auth/login" \
+            -d "username=$EMAIL" -d "password=$PASS" \
+            | python3 -c 'import sys,json;print(json.load(sys.stdin)["access_token"])')
+          [ -n "$TOKEN" ] || { echo "login did not return an access token"; exit 1; }
+          echo "authenticated as $EMAIL."
+
+          # Authenticated task submission against the real agent pipeline
+          # (mock LLM boundary -> deterministic plan/verdict).
+          SID="ci-session-${RANDOM}"
+          RUN_JSON=$(curl -fsS -X POST "$API/run" \
+            -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d "{\"query\":\"Identify the main process bottleneck.\",\"session_id\":\"$SID\"}")
+          echo "run response: $RUN_JSON"
+          RUN_ID=$(echo "$RUN_JSON" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("run_id",""))')
+          [ -n "$RUN_ID" ] || { echo "/run did not return a run_id"; exit 1; }
+          echo "submitted run_id=$RUN_ID."
+
+          # Persisted run history must contain the run (owner-scoped read-back).
+          curl -fsS "$API/runs?page=1&page_size=50" -H "Authorization: Bearer $TOKEN" \
+            | RUN_ID="$RUN_ID" python3 -c 'import os,sys,json; rid=os.environ["RUN_ID"]; items=json.load(sys.stdin).get("items",[]); assert any(str(i.get("run_id"))==str(rid) for i in items), f"run {rid} absent from history"; print(f"run {rid} found in persisted history ({len(items)} item(s)).")'
+          curl -fsS "$API/runs/$RUN_ID" -H "Authorization: Bearer $TOKEN" >/dev/null \
+            && echo "run detail retrievable."
+
+          # Hand the token to the restart step.
+          echo "TOKEN=$TOKEN"   >> "$GITHUB_ENV"
+          echo "RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
+
+      - name: Restart application containers and re-verify health + persistence
+        run: |
+          set -euo pipefail
+          API=http://localhost:8000
+          docker compose restart app frontend
+          # Backend health after restart.
+          ok=0
+          for i in $(seq 1 60); do
+            if curl -fsS "$API/health" >/dev/null 2>&1; then ok=1; break; fi
+            sleep 3
+          done
+          [ "$ok" = "1" ] || { echo "backend did not recover after restart"; exit 1; }
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$API/health/ready")
+          [ "$code" = "200" ] || { echo "readiness not 200 after restart"; exit 1; }
+          # Frontend after restart.
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:5173/ >/dev/null 2>&1; then ok=1; break; fi
+            sleep 2
+          done
+          [ "$ok" = "1" ] || { echo "frontend did not recover after restart"; exit 1; }
+          # Data survived the restart: the token (stable JWT secret) still reads
+          # back the run persisted before the restart.
+          curl -fsS "$API/runs/$RUN_ID" -H "Authorization: Bearer $TOKEN" >/dev/null \
+            && echo "run $RUN_ID persisted across container restart."
+
+      - name: Collect container diagnostics on failure (no secrets)
+        if: failure()
+        run: |
+          # The app never logs secret values; we avoid `docker compose config`
+          # (which would expand the env file) and never print the .env.
+          echo "=== docker compose ps ==="
+          docker compose ps || true
+          echo "=== app logs (tail) ==="
+          docker compose logs --no-color --tail=200 app || true
+          echo "=== frontend logs (tail) ==="
+          docker compose logs --no-color --tail=80 frontend || true
+          echo "=== postgres logs (tail) ==="
+          docker compose logs --no-color --tail=80 postgres || true
+
+      - name: Tear down the stack and volumes
+        if: always()
+        run: docker compose down -v || true
