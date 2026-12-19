@@ -44,7 +44,10 @@ jobs:
           python -m pip install --upgrade pip
           # CPU-only torch first (matches the Dockerfile) so we don't pull CUDA.
           pip install torch==2.11.0 --extra-index-url https://download.pytorch.org/whl/cpu
-          pip install -r requirements.txt
+          # Install runtime deps + test tooling (pytest). requirements.txt holds
+          # runtime-only deps, so pytest must come from requirements-dev.txt or
+          # the "Run tests" step fails with "No module named pytest".
+          pip install -r requirements-dev.txt
 
       - name: Syntax / compile check
         run: python -m compileall -q src main.py alembic

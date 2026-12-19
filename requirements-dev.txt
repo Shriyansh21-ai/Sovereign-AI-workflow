@@ -1,0 +1,13 @@
+# Development / CI test dependencies — NOT shipped in the runtime image.
+#
+# Kept separate from requirements.txt so the production Docker image stays lean
+# (the backend container never runs the test suite). Versions pinned to the
+# verified-passing set, matching the pinning policy in requirements.txt.
+#
+# Installs the full runtime set plus the test tooling, so a single
+#   pip install -r requirements-dev.txt
+# provisions a complete local/CI test environment (torch is installed
+# separately, CPU-only, to avoid pulling CUDA — see the Dockerfile / CI).
+-r requirements.txt
+
+pytest==9.1.1
