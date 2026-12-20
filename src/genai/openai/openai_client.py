@@ -5,10 +5,23 @@ import os
 class OpenAIClient:
 
     def __init__(self):
+        # Defer AsyncOpenAI construction: building it here raises when
+        # OPENAI_API_KEY is absent, which breaks application import in keyless
+        # environments (e.g. CI). The client is built lazily on first use via
+        # the ``client`` property below.
+        self._client = None
 
-        self.client = AsyncOpenAI(
-            api_key=os.getenv("OPENAI_API_KEY")
-        )
+    @property
+    def client(self) -> AsyncOpenAI:
+        if self._client is None:
+            api_key = os.getenv("OPENAI_API_KEY")
+            if not api_key:
+                raise RuntimeError(
+                    "OPENAI_API_KEY is not set; OpenAIClient requires an OpenAI "
+                    "API key to run."
+                )
+            self._client = AsyncOpenAI(api_key=api_key)
+        return self._client
 
     async def generate(
         self,
