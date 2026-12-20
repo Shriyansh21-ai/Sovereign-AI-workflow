@@ -49,11 +49,11 @@ async def summarize_text(data: dict):
 
 def _extract_text_from_pdf(raw_bytes: bytes) -> str:
     try:
-        from PyPDF2 import PdfReader
+        from pypdf import PdfReader
     except ImportError:
         raise HTTPException(
             status_code=500,
-            detail="PyPDF2 not installed; install it to support PDF summarization",
+            detail="pypdf not installed; install it to support PDF summarization",
         )
 
     import io
