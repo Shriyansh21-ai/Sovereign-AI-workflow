@@ -35,7 +35,7 @@ tavily-python==0.7.24
 torch==2.11.0
 
 # --- Document parsing (PDF text extraction) ---
-pypdf==6.11.0
+pypdf==6.21.4  # M17.7: bump to resolve pypdf security advisory (was 6.11.0)
 
 # --- ML / numerics ---
 numpy==2.3.4
